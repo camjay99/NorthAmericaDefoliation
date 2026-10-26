@@ -9,7 +9,12 @@ resolutions = {'HLS':30}
 def preprocess_HLS(start_date, end_date, geometry, 
                    start_doy=0, end_doy=365, phenology=None, 
                    adddoy=True, 
-                   mask_vals=None):
+                   aerosol_mask=None,
+                 water_mask=True,
+                 snow_mask=False,
+                 shadow_mask=True,
+                 adjacent_mask=True,
+                 cloud_mask=True):
     # fmask is a tuple with the first element representing the aerosol mask, 
     # and the second the rest of the masks. Passing a list will create several masks.
     
@@ -85,8 +90,15 @@ def preprocess_HLS(start_date, end_date, geometry,
         # Bit 6-7 Aerosol level
         # We mask clouds, shadows, adjecent areas, water and moderate/high aerosol.
         # Note that small clouds/shadows are often incorrectly classified as aerosols.
-        if mask_vals is not None:
-            mask = image.select('Fmask').remap(mask_vals, [0]*len(mask_vals), 1, 'Fmask')
+        mask = _create_fmask(image.select('Fmask'), 
+                             aerosol_mask=aerosol_mask,
+                             water_mask=water_mask,
+                             snow_mask=snow_mask,
+                             shadow_mask=shadow_mask,
+                             adjacent_mask=adjacent_mask,
+                             cloud_mask=cloud_mask)
+        # if mask_vals is not None:
+        #     mask = image.select('Fmask').remap(mask_vals, [0]*len(mask_vals), 1, 'Fmask')
         ## Cloud Score+ for HLS S30 images
         # Fmask fails to detect cloud shadows and haze quite frequently for 
         # Sentinel-2 images, thus we also rely on a dedicated usability score 
@@ -169,3 +181,33 @@ def create_fmask(aerosol_mask=None,
             mask_val = sum(combination)
             mask_vals.append(mask_val) 
     return mask_vals
+
+def _create_fmask(fmask,
+                aerosol_mask=None,
+                water_mask=True,
+                snow_mask=False,
+                shadow_mask=True,
+                adjacent_mask=True,
+                cloud_mask=True):
+    # Extract aerosol bits than calculate mask based on desired sensitivity.
+    if aerosol_mask == 1:
+        aerosol_val = 64
+    elif aerosol_mask == 2:
+        aerosol_val = 128
+    elif aerosol_mask == 3:
+        aerosol_val = 192
+    else:
+        aerosol_val = 0
+    aerosols = fmask.bitwiseAnd(192).lt(aerosol_val)
+
+    string_mask = "00"
+    for i, mask in enumerate([water_mask, snow_mask, shadow_mask, adjacent_mask, cloud_mask]):
+        if mask:
+            string_mask += "1"
+        else:
+            string_mask += "0"
+    mask_val = ee.Number.parse(string_mask, 2)
+    mask = fmask.bitwiseAnd(mask_val).eq(0)
+    mask = mask.And(aerosols)
+
+    return mask
