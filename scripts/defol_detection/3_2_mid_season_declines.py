@@ -145,7 +145,7 @@ grid = geometry.coveringGrid(proj)
 gridSize = grid.size().getInfo()
 gridList = grid.toList(gridSize)
 
-for i in [157]:#range(gridSize):
+for i in range(gridSize):
     gridCell = ee.Feature(gridList.get(i)).geometry()
 
     ##################################################################
@@ -190,7 +190,7 @@ for i in [157]:#range(gridSize):
     # Compute defoliation score
     years = list(range(args.start, args.end + 1))
 
-    for year in [2021]:#years:
+    for year in years:
         start_date = ee.Date.fromYMD(year, 1, 1)
         end_date = ee.Date.fromYMD(year + 1, 1, 1)
 
