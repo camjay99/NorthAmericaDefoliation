@@ -30,17 +30,11 @@ parser.add_argument('--bucket', '-b', action='store', default=None)
 parser.add_argument('--project', '-p', action='store', 
                     default=None, required=True)
 
-# The crs to use for the output
-parser.add_argument('--crs', '-c', action='store', default='epsg:5070')
-
-# The scale to use for the output
-parser.add_argument('--scale', '-S', action='store', type=float, default=3000)
-
 # Year to upscale imagery for.
 parser.add_argument('--year', '-y', action='store', type=int, default=2021)
 
 # The width/length of grid cells to use for computation (in lat/lon degrees)
-parser.add_argument('--width', '-w', action='store', type=float, default=2)
+parser.add_argument('--width', '-w', action='store', type=float, default=1)
 parser.add_argument('--length', '-l', action='store', type=float, default=2)
 
 # Parse arguments provided to script
@@ -68,6 +62,16 @@ if args.cloudstorage:
     image_manifests = {}
 description_base = f'Upscaled'
 assetID=f'projects/{args.project}/assets/upscaled_imagery/upscaled'
+
+
+##################################################################
+# Determine the Daymet grid/resolution to upscale results onto
+##################################################################
+
+daymet_proj = ee.ImageCollection('NASA/ORNL/DAYMET_V4').first().select(0).projection()
+daymet_info = daymet_proj.getInfo()
+daymet_crs = daymet_info['wkt']
+daymet_transform = daymet_info['transform']
 
 
 ##################################################################
@@ -123,9 +127,9 @@ for i in range(gridSize):
                                       [30, 0, 1130610, 0, -30, 2032620]))
     
     defol_tile = defol_tile.reduceResolution(
-        ee.Reducer.mean(), 
-        False, 
-        15000)
+        ee.Reducer.mean(),
+        False,
+        65535)
 
     ##################################################
     # Export results
@@ -137,8 +141,8 @@ for i in range(gridSize):
             file_name_prefix=file_name_prefix,
             description_base=description_base,
             year=args.year,
-            scale=args.scale,
-            crs=args.crs,
+            crs=daymet_crs,
+            crsTransform=daymet_transform,
             region=gridCell,
             cloudstorage=args.cloudstorage,
             bucket=args.bucket,

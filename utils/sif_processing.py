@@ -223,6 +223,8 @@ def get_sif_anomalies(df, bands, weights=None, error=None):
     assert isinstance(df.index, pd.DatetimeIndex), "Input DataFrame must have a DateTime index."
     assert bands != [], "Bands list cannot be empty."
 
+    band = bands[0]
+
     daily_means = get_daily_means(df, bands, weights=weights, error=error)
     doy = daily_means.index.dayofyear
 
@@ -236,7 +238,7 @@ def get_sif_anomalies(df, bands, weights=None, error=None):
     doy_sif = pd.concat([prev_daily, curr_daily, post_daily])
     doy_sif = doy_sif.sort_index()
 
-    smooth_sif = running_mean(doy_sif, 7, 'SIF_743_TOAnorm')
+    smooth_sif = running_mean(doy_sif, 7, [band])
 
     prev_30 = (smooth_sif.shift(-30, freq='D').rolling("30D", min_periods=1, closed='left').mean()
                 .reset_index()
@@ -247,25 +249,25 @@ def get_sif_anomalies(df, bands, weights=None, error=None):
                 .drop_duplicates())
     next_30 = next_30.set_index('index')
     ratios = prev_30.join(next_30, lsuffix='_prev', rsuffix='_next', how='inner')
-    ratios['SIF_743_TOAnorm_ratio'] = ratios['SIF_743_TOAnorm_next'] - ratios['SIF_743_TOAnorm_prev']
+    ratios[f'{band}_ratio'] = ratios[f'{band}_next'] - ratios[f'{band}_prev']
 
     focus_ratios = ratios[ratios.index.year == 2020]
-    SoS = focus_ratios['SIF_743_TOAnorm_ratio'].idxmin().day_of_year
-    EoS = focus_ratios['SIF_743_TOAnorm_ratio'].idxmax().day_of_year
+    SoS = focus_ratios[f'{band}_ratio'].idxmin().day_of_year
+    EoS = focus_ratios[f'{band}_ratio'].idxmax().day_of_year
 
     daily_means['doy'] = doy
     gs_sif = daily_means[daily_means['doy'].between(SoS+15, EoS-15)].copy()
 
     print(len(gs_sif))
-    slope, intercept, _, _ = theilslopes(gs_sif['SIF_743_TOAnorm'].values, gs_sif['doy'].values, method='joint')
+    slope, intercept, _, _ = theilslopes(gs_sif[band].values, gs_sif['doy'].values, method='joint')
 
-    gs_sif['SIF_743_TOAnorm_pred'] = slope * gs_sif['doy'] + intercept
-    gs_sif['SIF_743_TOAnorm_residual'] = gs_sif['SIF_743_TOAnorm'] - gs_sif['SIF_743_TOAnorm_pred']
+    gs_sif[f'{band}_pred'] = slope * gs_sif['doy'] + intercept
+    gs_sif[f'{band}_residual'] = gs_sif[band] - gs_sif[f'{band}_pred']
 
     anoms = {}
     for year in gs_sif.index.year.unique():
         gs_sif_year = gs_sif[gs_sif.index.year == year]
         gs_anom = gs_sif_year[gs_sif_year['doy'].between(160, 210)]
-        anoms[year] = gs_anom['SIF_743_TOAnorm_residual'].mean()
+        anoms[year] = gs_anom[f'{band}_residual'].mean()
 
     return anoms

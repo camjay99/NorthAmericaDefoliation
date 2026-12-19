@@ -3,18 +3,19 @@ import itertools
 import ee
 
 sources = ['HLS']
-resolutions = {'HLS':30}    
+resolutions = {'HLS':30}
 
-
-def preprocess_HLS(start_date, end_date, geometry, 
-                   start_doy=0, end_doy=365, phenology=None, 
-                   adddoy=True, 
+def preprocess_HLS(start_date, end_date, geometry,
+                   start_doy=0, end_doy=365, phenology=None,
+                   adddoy=True,
                    aerosol_mask=None,
-                 water_mask=True,
-                 snow_mask=False,
-                 shadow_mask=True,
-                 adjacent_mask=True,
-                 cloud_mask=True):
+                   water_mask=True,
+                   snow_mask=False,
+                   shadow_mask=True,
+                   adjacent_mask=True,
+                   cloud_mask=True,
+                   sif_compare=False,
+                   sif_compare_scale=0.05):
     # fmask is a tuple with the first element representing the aerosol mask, 
     # and the second the rest of the masks. Passing a list will create several masks.
     
@@ -67,18 +68,6 @@ def preprocess_HLS(start_date, end_date, geometry,
     forest_change = ee.Image("UMD/hansen/global_forest_change_2025_v1_13")
         
     def preprocess(image, s2=False):
-        # New Bands
-        EVI = image.expression(
-            '2.5 * ((NIR-RED) / (NIR + 6 * RED - 7.5* BLUE + 1))', {
-                'NIR': image.select('NIR'),
-                'RED': image.select('RED'),
-                'BLUE': image.select('BLUE')
-            }).rename('EVI')
-        doy = image.date().getRelative('day', 'year')
-        if adddoy or (phenology != None):
-            doy_band = ee.Image.constant(doy).uint16().rename('doy')
-        year = image.date().get('year').subtract(2000) # Global Forest Change uses 00-24
-        
         ### Masks
         ## Fmask cloud mask
         # Bit 0 - Cirrus (unused)
@@ -97,31 +86,63 @@ def preprocess_HLS(start_date, end_date, geometry,
                              shadow_mask=shadow_mask,
                              adjacent_mask=adjacent_mask,
                              cloud_mask=cloud_mask)
-        # if mask_vals is not None:
-        #     mask = image.select('Fmask').remap(mask_vals, [0]*len(mask_vals), 1, 'Fmask')
+        
         ## Cloud Score+ for HLS S30 images
         # Fmask fails to detect cloud shadows and haze quite frequently for 
         # Sentinel-2 images, thus we also rely on a dedicated usability score 
         # that captures most of these failure points.
         if s2:
             mask = mask.And(image.select('cs').gte(0.60))
-        #albedo = image.select('BLUE').add(image.select('RED')).add(image.select('GREEN')) Maybe unneeded with Cloud Score+
-        #mask = mask.And(albedo.lte(0.75)) # Albedo mask in case Fmask failed
-        mask = mask.And(EVI.lte(1).And(EVI.gte(0))) # EVI mask
-        mask = mask.And(
-            forest_change.select('lossyear')
-                         .lte(year).unmask().Not()) # Forest change mask
-        if phenology != None:
-            mask = mask.And(doy_band.gte(phenology.select('SoS')) # Phenology mask
-                            .And(doy_band.lte(phenology.select('EoS'))))
+        
+        image = image.updateMask(mask)
 
-        SWIR = image.select(['SWIR1', 'SWIR2'])
-        if adddoy:
-            result = ee.Image([EVI, SWIR, doy_band])
+        # Reproject after masking to avoid clouds being included in estimates.
+        if sif_compare:
+            sif_proj = ee.Projection('EPSG:4326').scale(sif_compare_scale, sif_compare_scale);
+            image = (
+                image.reduceResolution(
+                    reducer=ee.Reducer.mean(),
+                    maxPixels=65_535)
+                     .reproject(crs=sif_proj))
+
+            EVI = image.expression(
+                '2.5 * ((NIR-RED) / (NIR + 6 * RED - 7.5* BLUE + 1))', {
+                    'NIR': image.select('NIR'),
+                    'RED': image.select('RED'),
+                    'BLUE': image.select('BLUE')
+                }).rename('EVI')
+            result = ee.Image([EVI])
         else:
-            result = ee.Image([EVI, SWIR])
-        return (result.updateMask(mask)
-                     .copyProperties(image, ['system:time_start']))
+            # Run with full masking and necessary bands
+            # Calculate EVI and DOY bands
+            EVI = image.expression(
+                '2.5 * ((NIR-RED) / (NIR + 6 * RED - 7.5* BLUE + 1))', {
+                    'NIR': image.select('NIR'),
+                    'RED': image.select('RED'),
+                    'BLUE': image.select('BLUE')
+                }).rename('EVI')
+
+            doy = image.date().getRelative('day', 'year')
+            if adddoy or (phenology != None):
+                doy_band = ee.Image.constant(doy).uint16().rename('doy')
+            year = image.date().get('year').subtract(2000) # Global Forest Change uses 00-24
+
+            mask = EVI.lte(1).And(EVI.gte(0)) # EVI mask
+            if phenology != None:
+                mask = mask.And(doy_band.gte(phenology.select('SoS')) # Phenology mask
+                                .And(doy_band.lte(phenology.select('EoS'))))
+            mask = mask.And(
+                        forest_change.select('lossyear')
+                                    .lte(year).unmask().Not()) # Forest change mask
+            EVI = EVI.updateMask(mask)
+
+            SWIR = image.select(['SWIR1', 'SWIR2'])
+
+            if adddoy:
+                result = ee.Image([EVI, SWIR, doy_band])
+            else:
+                result = ee.Image([EVI, SWIR])
+        return (result.copyProperties(image, ['system:time_start']))
 
     collection_L30 = collection_L30.map(
         lambda image: preprocess(rename_bands_L30(image)))
@@ -129,58 +150,6 @@ def preprocess_HLS(start_date, end_date, geometry,
         lambda image: preprocess(rename_bands_S30(image), True))
 
     return collection_L30.merge(collection_S30)
-
-def _create_fmask(fmask,
-                aerosol_mask=None,
-                water_mask=True,
-                snow_mask=False,
-                shadow_mask=True,
-                adjacent_mask=True,
-                cloud_mask=True):
-    # Extract aerosol bits than calculate mask based on desired sensitivity.
-    aerosols = fmask.bitwiseAnd(192)
-    if aerosol_mask == 1:
-        aerosols = (aerosols.eq(192)
-                      .Or(aerosols.eq(128))
-                      .Or(aerosols.eq(64))).Not()
-    elif aerosol_mask == 2:
-        aerosols = (aerosols.eq(192)
-                      .Or(aerosols.eq(128))).Not()
-    elif aerosol_mask == 3:
-        aerosols = aerosols.eq(192).Not()
-    else:
-        aerosols = ee.Image(1)
-
-    string_mask = "00"
-    for i, mask in enumerate([water_mask, snow_mask, shadow_mask, adjacent_mask, cloud_mask]):
-        if mask:
-            string_mask += "1"
-        else:
-            string_mask += "0"
-    mask_val = ee.Number.parse(string_mask, 2)
-    mask = fmask.bitwiseAnd(mask_val).eq(0)
-    mask = mask.And(aerosols)
-    return mask
-
-def create_fmask(aerosol_mask=None,
-                 water_mask=True,
-                 snow_mask=False,
-                 shadow_mask=True,
-                 adjacent_mask=True,
-                 cloud_mask=True):
-    base_mask_vals = set()
-    base_mask_vals.add(aerosol_mask*64)
-    base_mask_vals.add(water_mask*32)
-    base_mask_vals.add(snow_mask*16)
-    base_mask_vals.add(shadow_mask*8)
-    base_mask_vals.add(adjacent_mask*4)
-    base_mask_vals.add(cloud_mask*2)
-    mask_vals = list(base_mask_vals)
-    for i in range(2, len(base_mask_vals)+1):
-        for combination in itertools.combinations(base_mask_vals, i):
-            mask_val = sum(combination)
-            mask_vals.append(mask_val) 
-    return mask_vals
 
 def _create_fmask(fmask,
                 aerosol_mask=None,

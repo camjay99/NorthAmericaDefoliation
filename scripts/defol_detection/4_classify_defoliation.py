@@ -126,7 +126,7 @@ mid_season_coll = (
         .filter(ee.Filter.eq('start', args.model_start))
         .filter(ee.Filter.eq('end', args.model_end))
         .filter(ee.Filter.eq('project', 'NorthAmerica'))
-        .filter(ee.Filter.eq('method', 'Theil-Sen')))
+        .filter(ee.Filter.eq('method', 'Theil-Sen SWIR1')))
 late_season_coll = (
     ee.ImageCollection(
         f'projects/{args.project}/assets/late_season_defoliation_score_{name}/')
@@ -134,7 +134,7 @@ late_season_coll = (
         .filter(ee.Filter.eq('start', args.model_start))
         .filter(ee.Filter.eq('end', args.model_end))
         .filter(ee.Filter.eq('project', 'NorthAmerica'))
-        .filter(ee.Filter.eq('method', 'Theil-Sen')))
+        .filter(ee.Filter.eq('method', 'Theil-Sen SWIR1')))
 
 
 ##################################################################

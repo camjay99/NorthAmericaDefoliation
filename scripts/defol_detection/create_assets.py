@@ -10,6 +10,7 @@ import time
 
 import ee
 from google.auth.transport.requests import AuthorizedSession
+import tqdm
 
 import utils.geometries as geometries
 import utils.preprocessing as preprocessing
@@ -57,9 +58,9 @@ url = f'https://earthengine.googleapis.com/v1alpha/projects/{args.project}/image
 with open('image_manifests.json', 'r') as f:
     image_manifests = json.load(f)
 
-    for i in image_manifests:
+    for i, j in tqdm.tqdm(enumerate(image_manifests)):
         request = {
-            'imageManifest': image_manifests[i],
+            'imageManifest': image_manifests[j],
             "overwrite": True
         }
 
@@ -69,10 +70,8 @@ with open('image_manifests.json', 'r') as f:
                 data=json.dumps(request)
             )
 
-            pprint(json.loads(response.content))
-
             if not response:
                 response_dict = json.loads(response.text)
                 if response_dict['error']['status'] != 'NOT_FOUND':
-                    break
-            time.sleep(0.1) # Delay to prevent spamming the API with requests
+                    pprint(response_dict)
+            time.sleep(0.05) # Delay to prevent spamming the API with requests

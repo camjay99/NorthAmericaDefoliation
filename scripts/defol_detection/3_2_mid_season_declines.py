@@ -202,7 +202,6 @@ for i in range(gridSize):
                                                 args.start_doy,
                                                 args.end_doy,
                                                 phenology,
-                                                adddoy=False,
                                                 aerosol_mask=3)
 
             

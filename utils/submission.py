@@ -35,7 +35,7 @@ def submit_job(
             crsTransform=crsTransform,
             crs=crs,
             shardSize=shardSize,
-            maxPixels=1e10,
+            maxPixels=1e13,
             formatOptions={
                 'cloudOptimized': True,
             }
@@ -52,7 +52,7 @@ def submit_job(
             crs=crs,
             shardSize=shardSize,
             pyramidingPolicy={'.default': 'mean'},
-            maxPixels=1e10
+            maxPixels=1e13
         )
         task.start()
 
