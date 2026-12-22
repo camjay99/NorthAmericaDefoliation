@@ -67,6 +67,13 @@ parser.add_argument('--night_blh', action='store', type=float, default=200.)
 # footprint climatology. Days with fewer valid half-hours are skipped.
 parser.add_argument('--min_halfhours', action='store', type=int, default=10)
 
+# AmeriFlux's global measurement-height (instrument height) summary, as
+# downloaded by download_site_data.py. Used as a fallback for sites whose
+# FLUXNET export has no BIFVARINFO file (the data_download API does not
+# return one, unlike the website's own per-site download). Default: look for
+# one AMF_*HEIGHT*.csv file directly inside --fluxnet_dir.
+parser.add_argument('--height_file', action='store', default=None)
+
 args = parser.parse_args()
 
 RD = 287.05   # J/(kg K), specific gas constant for dry air
@@ -191,23 +198,55 @@ def parse_instrument_height(bifvarinfo_path, varname='USTAR'):
     return float(height_rows['DATAVALUE'].iloc[0])
 
 
-def load_site_metadata(site_dir, site):
+def parse_instrument_height_global(height_file, site, varname='USTAR'):
+    """Parse the measurement height of an instrument/variable from
+    AmeriFlux's global measurement-height summary (downloaded over FTP by
+    download_site_data.py), used when a site's FLUXNET export has no
+    BIFVARINFO file of its own.
+
+    Parameters:
+    height_file (str): Path to the global measurement-height csv.
+    site (str): Site ID.
+    varname (str): AmeriFlux variable name to look up the instrument height for.
+
+    Returns:
+    float: Most recently reported instrument height above ground, in meters.
+    """
+    info = pd.read_csv(height_file)
+    info['Variable'] = info['Variable'].str.replace('_PI_PI', '_PI', regex=False)
+    rows = info[(info['Site_ID'] == site) & (info['Variable'] == varname)]
+    assert len(rows) > 0, (
+        f"No instrument height found for '{varname}' at site {site} in "
+        f"{height_file}.")
+    return float(rows.sort_values('Start_Date')['Height'].iloc[-1])
+
+
+def load_site_metadata(site_dir, site, height_file=None):
     """Load the static site metadata (location, canopy height, measurement
     height) needed to run FFP_climatology.
 
     Parameters:
     site_dir (str): Path to the site's AmeriFlux export directory.
     site (str): Site ID.
+    height_file (str, optional): Path to AmeriFlux's global
+        measurement-height csv, used only if site_dir has no BIFVARINFO file.
 
     Returns:
     dict: Keys 'lat', 'lon', 'canopy_height', 'tower_height', 'zm'.
     """
-    bif_path = find_file(site_dir, f'AMF_{site}_AmeriFlux_BIF_*.csv')
-    bifvarinfo_path = find_file(site_dir, f'AMF_{site}_AmeriFlux_BIFVARINFO_H?_*.csv')
+    bif_path = find_file(site_dir, f'AMF_{site}_FLUXNET_BIF_*.csv')
+    bifvarinfo_matches = glob.glob(
+        os.path.join(site_dir, f'AMF_{site}_FLUXNET_BIFVARINFO_H?_*.csv'))
 
     lat, lon = parse_site_location(bif_path)
     canopy_height = parse_canopy_height(bif_path)
-    tower_height = parse_instrument_height(bifvarinfo_path, varname='USTAR')
+    if bifvarinfo_matches:
+        tower_height = parse_instrument_height(bifvarinfo_matches[0], varname='USTAR')
+    else:
+        assert height_file is not None, (
+            f"Site {site}: no FLUXNET BIFVARINFO file found in {site_dir}, "
+            f"and no --height_file fallback was given.")
+        tower_height = parse_instrument_height_global(height_file, site, varname='USTAR')
 
     # Displacement height, estimated as 2/3 of canopy height (a standard
     # approximation used when it has not been measured directly).
@@ -404,7 +443,7 @@ def process_site(site, site_info, args):
     Returns:
     gpd.GeoDataFrame: One row per site-day-contour, in EPSG:4326.
     """
-    meta = load_site_metadata(site_info['fluxnet_dir'], site)
+    meta = load_site_metadata(site_info['fluxnet_dir'], site, args.height_file)
     fluxmet = load_fluxmet(site_info['fluxnet_dir'], site)
     sigmav = load_base_sigmav(site_info['base_dir'], site)
 
@@ -441,6 +480,12 @@ def process_site(site, site_info, args):
 if __name__ == '__main__':
     os.makedirs(args.out_dir, exist_ok=True)
     site_info = discover_sites(args.fluxnet_dir, args.base_dir, args.sites)
+
+    if args.height_file is None:
+        height_matches = glob.glob(os.path.join(args.fluxnet_dir, 'AMF_*HEIGHT*.csv'))
+        if len(height_matches) == 1:
+            args.height_file = height_matches[0]
+            print(f'Using measurement-height fallback file: {args.height_file}')
 
     for site, info in site_info.items():
         gdf = process_site(site, info, args)

@@ -1,4 +1,5 @@
 import argparse
+import ftplib
 import io
 import os
 import zipfile
@@ -49,6 +50,14 @@ parser.add_argument('--fluxnet_variant', action='store', default='FULLSET',
 
 parser.add_argument('--out_dir', action='store', default='../../Data/AmeriFlux')
 
+# The data_download API does not return BIFVARINFO (instrument height)
+# metadata, even though the AmeriFlux website's own per-site download does.
+# AmeriFlux instead publishes it as a single file for all sites over FTP; set
+# this to skip fetching it.
+parser.add_argument('--skip_height_file', action='store_true',
+                     help='Skip downloading the global measurement-height '
+                          '(instrument height) summary over FTP.')
+
 args = parser.parse_args()
 
 ##############################################################
@@ -60,6 +69,11 @@ DATA_DOWNLOAD_URL = 'https://amfcdn.lbl.gov/api/v1/data_download'
 VARIABLE_AVAILABILITY_URL = (
     'https://raw.githubusercontent.com/chuhousen/amerifluxr/master/'
     'data-summary/AMF_AA-Flx_BASE_VARIABLE-AVAILABILITY_LATEST.csv')
+
+# Host/directory the amerifluxr R package uses to serve the global
+# measurement-height (instrument height) summary (see amf_var_info()).
+HEIGHT_FTP_HOST = 'ftp.fluxdata.org'
+HEIGHT_FTP_DIR = '/.ameriflux_downloads/measurement_height'
 
 
 def search_sites(min_lon, max_lon, min_lat, max_lat, igbp):
@@ -183,6 +197,41 @@ def download_and_extract(url, out_dir):
     print(f'{name}: downloaded and extracted to {dest_dir}')
 
 
+def download_measurement_height(out_dir):
+    """Download AmeriFlux's global per-site, per-variable instrument height
+    summary, the only source for this metadata when going through the
+    data_download API (footprints_from_fluxnet.py falls back to it for sites
+    whose FLUXNET export has no BIFVARINFO file).
+
+    Parameters:
+    out_dir (str): Directory to save the file into.
+
+    Returns:
+    str: Path to the downloaded CSV, named by AmeriFlux (includes a date).
+    """
+    ftp = ftplib.FTP(HEIGHT_FTP_HOST, timeout=60)
+    try:
+        ftp.login()
+        ftp.cwd(HEIGHT_FTP_DIR)
+        # AmeriFlux keeps every past version in this directory; amerifluxr
+        # identifies the current file as the one whose 35-character name
+        # encodes the latest date (characters 24-31, e.g. YYYYMMDD).
+        filenames = [name for name in ftp.nlst() if len(name) == 35]
+        assert filenames, (
+            f'No measurement-height files found in ftp://{HEIGHT_FTP_HOST}'
+            f'{HEIGHT_FTP_DIR}')
+        latest = max(filenames, key=lambda name: name[23:31])
+
+        dest_path = os.path.join(out_dir, latest)
+        with open(dest_path, 'wb') as f:
+            ftp.retrbinary(f'RETR {latest}', f.write)
+    finally:
+        ftp.quit()
+
+    print(f'Downloaded measurement-height summary to {dest_path}')
+    return dest_path
+
+
 ##############################################################
 # Search for sites, then download BASE-BADM and FLUXNET for each
 ##############################################################
@@ -210,3 +259,6 @@ fluxnet_urls = request_download_urls(
 
 for url in base_urls + fluxnet_urls:
     download_and_extract(url, args.out_dir)
+
+if not args.skip_height_file:
+    download_measurement_height(args.out_dir)
