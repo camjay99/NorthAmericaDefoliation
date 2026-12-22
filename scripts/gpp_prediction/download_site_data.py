@@ -44,7 +44,7 @@ parser.add_argument('--min_active_years', action='store', type=int, default=1)
 # (bypasses the IGBP/bounding-box/active-year filters).
 parser.add_argument('--sites', action='store', nargs='+', default=None)
 
-parser.add_argument('--fluxnet_variant', action='store', default='FULLSET',
+parser.add_argument('--fluxnet_variant', action='store', default='SUBSET',
                      choices=['FULLSET', 'SUBSET'])
 
 parser.add_argument('--out_dir', action='store', default='../../Data/AmeriFlux')
