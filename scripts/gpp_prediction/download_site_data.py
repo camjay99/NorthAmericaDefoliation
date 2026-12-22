@@ -40,6 +40,14 @@ parser.add_argument('--min_active_year', action='store', type=int, default=2017)
 parser.add_argument('--max_active_year', action='store', type=int, default=2025)
 parser.add_argument('--min_active_years', action='store', type=int, default=1)
 
+# Only keep sites with at least --min_active_years of BASE data for every one
+# of these turbulence-statistics variables (within the same year range as
+# above). WD (wind direction) and V_SIGMA (lateral wind std. dev.) are the
+# variables footprints_from_fluxnet.py needs that are not guaranteed to be
+# measured at every AmeriFlux site. Pass an empty list to disable this filter.
+parser.add_argument('--required_turbulence_vars', action='store', nargs='+',
+                     default=['WD', 'V_SIGMA'])
+
 # Site IDs to download. Default: every site found by the search above
 # (bypasses the IGBP/bounding-box/active-year filters).
 parser.add_argument('--sites', action='store', nargs='+', default=None)
@@ -122,6 +130,45 @@ def filter_by_active_years(site_ids, min_year, max_year, min_years):
     return [site for site in site_ids if site in qualifying]
 
 
+def filter_by_turbulence_availability(site_ids, min_year, max_year, min_years,
+                                      required_vars):
+    """Keep only sites with BASE data for every required turbulence variable.
+
+    A site qualifies if, for each variable in required_vars, at least
+    min_years of the years from min_year to max_year (inclusive) have any
+    nonzero data-coverage fraction.
+
+    Parameters:
+    site_ids (list): Candidate AmeriFlux site IDs.
+    min_year (int): First year (inclusive) of the range to check.
+    max_year (int): Last year (inclusive) of the range to check.
+    min_years (int): Minimum number of years with data required, per variable.
+    required_vars (list): BASENAME values (e.g. 'WD', 'V_SIGMA') that must
+        each meet the min_years requirement.
+
+    Returns:
+    list: Subset of site_ids that qualify.
+    """
+    if not required_vars:
+        return site_ids
+
+    response = requests.get(VARIABLE_AVAILABILITY_URL, timeout=60)
+    response.raise_for_status()
+    # First line is a 'create_date:...' comment, not part of the CSV header.
+    csv_text = response.text.split('\n', 1)[1]
+    availability = pd.read_csv(io.StringIO(csv_text))
+    availability = availability[availability['BASENAME'].isin(required_vars)]
+
+    year_cols = [f'Y{year}' for year in range(min_year, max_year + 1)
+                 if f'Y{year}' in availability.columns]
+    years_with_data = (availability.groupby(['SITE_ID', 'BASENAME'])[year_cols]
+                       .max().gt(0).sum(axis=1))
+    qualifying_vars = years_with_data[years_with_data >= min_years]
+    var_counts = qualifying_vars.groupby('SITE_ID').size()
+    qualifying = set(var_counts[var_counts >= len(required_vars)].index)
+    return [site for site in site_ids if site in qualifying]
+
+
 def request_download_urls(site_ids, data_product, user_id, user_email,
                           data_variant=None):
     """Request download links for a data product for a set of sites.
@@ -195,6 +242,9 @@ else:
     site_ids = filter_by_active_years(
         site_ids, args.min_active_year, args.max_active_year,
         args.min_active_years)
+    site_ids = filter_by_turbulence_availability(
+        site_ids, args.min_active_year, args.max_active_year,
+        args.min_active_years, args.required_turbulence_vars)
 
 assert site_ids, 'No sites matched the search criteria.'
 print(f'Found {len(site_ids)} site(s): {", ".join(site_ids)}')
