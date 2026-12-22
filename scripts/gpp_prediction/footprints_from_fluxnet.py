@@ -172,8 +172,8 @@ def parse_instrument_height(bifvarinfo_path, varname='USTAR'):
     BIFVARINFO metadata file.
 
     Parameters:
-    bifvarinfo_path (str): Path to the site's FLUXNET BIFVARINFO csv.
-    varname (str): FLUXNET variable name to look up the instrument height for.
+    bifvarinfo_path (str): Path to the site's AmeriFlux BIFVARINFO csv.
+    varname (str): AmeriFlux variable name to look up the instrument height for.
 
     Returns:
     float: Instrument height above ground, in meters.
@@ -196,14 +196,14 @@ def load_site_metadata(site_dir, site):
     height) needed to run FFP_climatology.
 
     Parameters:
-    site_dir (str): Path to the site's FLUXNET export directory.
+    site_dir (str): Path to the site's AmeriFlux export directory.
     site (str): Site ID.
 
     Returns:
     dict: Keys 'lat', 'lon', 'canopy_height', 'tower_height', 'zm'.
     """
-    bif_path = find_file(site_dir, f'AMF_{site}_FLUXNET_BIF_*.csv')
-    bifvarinfo_path = find_file(site_dir, f'AMF_{site}_FLUXNET_BIFVARINFO_H?_*.csv')
+    bif_path = find_file(site_dir, f'AMF_{site}_AmeriFlux_BIF_*.csv')
+    bifvarinfo_path = find_file(site_dir, f'AMF_{site}_AmeriFlux_BIFVARINFO_H?_*.csv')
 
     lat, lon = parse_site_location(bif_path)
     canopy_height = parse_canopy_height(bif_path)
