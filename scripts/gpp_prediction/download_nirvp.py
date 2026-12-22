@@ -3,9 +3,8 @@ import glob
 import os
 
 import ee
+import geemap
 import pandas as pd
-import requests
-from tqdm import tqdm
 
 ##############################################################
 # Parse arguments
@@ -52,13 +51,31 @@ parser.add_argument('--radius', '-r', action='store', type=float, default=500)
 # the bands matching --par_bands are averaged together as an approximation
 # of daily mean PAR; pass a different collection/bands to use another
 # product.
-parser.add_argument('--par_collection', action='store', default='MODIS/061/MCD18C2')
+parser.add_argument('--par_collection', action='store', default='MODIS/062/MCD18C2')
 parser.add_argument('--par_bands', action='store', nargs='+', default=[
     'GMT_0000_PAR', 'GMT_0300_PAR', 'GMT_0600_PAR', 'GMT_0900_PAR',
     'GMT_1200_PAR', 'GMT_1500_PAR', 'GMT_1800_PAR', 'GMT_2100_PAR'])
 
+parser.add_argument('--nirv', action='store_true',
+                    help='If, true download NIRv rasters for each site.')
+
+parser.add_argument('--par', action='store_true',
+                    help='If, true download PAR rasters for each site.')
+
+
 args = parser.parse_args()
 
+
+##############################################################
+# Google Earth Engine initialization
+##############################################################
+
+try:
+    ee.Initialize(project=args.project)
+except Exception:
+    # need to authenticate with your credential the first time
+    ee.Authenticate()
+    ee.Initialize(project=args.project)
 
 ##############################################################
 # Site discovery
@@ -214,30 +231,6 @@ def get_par_collection(domain, start_date, end_date, start_doy, end_doy,
               .map(add_par))
 
 
-def download_image(image, domain, out_path):
-    """Download a single Earth Engine image, clipped to a domain, to disk,
-    using the image's own native projection.
-
-    Parameters:
-    image (ee.Image): Image to download. Must have a band named 'Fmask',
-        whose native projection is used for the download grid.
-    domain (ee.Geometry): Region to clip/export the image to.
-    out_path (str): Destination file path (format inferred from extension).
-    """
-    proj = image.select('Fmask').projection().getInfo()
-    # getInfo() gives a 'crs' (EPSG code) key for well-known projections, but
-    # falls back to a 'wkt' key for ones (e.g. some UTM zones here) that
-    # aren't matched to a registered EPSG code.
-    crs = proj.get('crs', proj.get('wkt'))
-    url = image.getDownloadURL({
-        'region': domain, 'crs': crs, 'crsTransform': proj['transform'],
-        'format': 'GEO_TIFF'})
-    response = requests.get(url)
-    response.raise_for_status()
-    with open(out_path, 'wb') as f:
-        f.write(response.content)
-
-
 ##############################################################
 # Per-site processing
 ##############################################################
@@ -263,62 +256,58 @@ def process_site(site, site_dir, args):
     # HLS NIRv/Fmask
     ##########################################################
 
-    hls = get_hls_collection(domain, start_date, end_date,
-                              args.start_doy, args.end_doy)
-    hls_ids = hls.aggregate_array('system:index').getInfo()
-    hls = hls.toList(hls.size())
+    if args.nirv:
+        hls = get_hls_collection(domain, start_date, end_date,
+                                args.start_doy, args.end_doy)
 
-    for i, image_id in enumerate(tqdm(hls_ids, desc=f'{site} HLS')):
-        out_path = os.path.join(site_out_dir, f'{site}_{image_id}_nirv.tif')
-        if os.path.exists(out_path):
-            continue
-        image = ee.Image(hls.get(i))
-        try:
-            download_image(image, domain, out_path)
-        except Exception as e:
-            print(f"{site} {image_id}: HLS download failed ({e}).")
+        # download each image onm its own native projection/grid.
+        print(f'{site}: downloading HLS NIRv/Fmask')
+        geemap.download_ee_image_collection(
+            hls, out_dir=site_out_dir, region=domain, overwrite=True)
 
     ##########################################################
     # MODIS PAR
     ##########################################################
 
-    par = get_par_collection(domain, start_date, end_date,
-                              args.start_doy, args.end_doy,
-                              args.par_collection, args.par_bands)
+    if args.par:
+        par = get_par_collection(domain, start_date, end_date,
+                                args.start_doy, args.end_doy,
+                                args.par_collection, args.par_bands)
 
-    # Use the PAR product's own native projection, rather than a scale in
-    # EPSG:4326, so reduceRegion samples its actual grid instead of an
-    # implicitly reprojected/resampled one. Assumes the (small) domain stays
-    # within a single native tile/grid across the record.
-    par_proj = (ee.ImageCollection(args.par_collection)
-                  .filterBounds(domain)
-                  .select(args.par_bands[0])
-                  .first()
-                  .projection())
+        # Use the PAR product's own native projection, rather than a scale in
+        # EPSG:4326, so reduceRegion samples its actual grid instead of an
+        # implicitly reprojected/resampled one. Assumes the (small) domain stays
+        # within a single native tile/grid across the record.
+        par_proj = (ee.ImageCollection(args.par_collection)
+                    .filterBounds(domain)
+                    .select(args.par_bands[0])
+                    .first()
+                    .projection()
+                    .getInfo())
 
-    def reduce_par(image):
-        value = image.reduceRegion(
-            reducer=ee.Reducer.mean(), geometry=domain,
-            crs=par_proj.crs(), crsTransform=par_proj.transform()
-        ).get('PAR')
-        return ee.Feature(None, {
-            'date': image.date().format('YYYY-MM-dd'), 'PAR': value})
+        def reduce_par(image):
+            value = image.reduceRegion(
+                reducer=ee.Reducer.mean(), 
+                geometry=domain,
+                crs=par_proj['crs'], 
+                crsTransform=par_proj['transform']
+            ).get('PAR')
+            return ee.Feature(None, {
+                'date': image.date().format('YYYY-MM-dd'), 'PAR': value})
 
-    par_records = par.map(reduce_par).aggregate_array('properties').getInfo()
-    par_df = pd.DataFrame(par_records)
-    par_df.to_csv(os.path.join(site_out_dir, f'{site}_par.csv'), index=False)
+        par_records = ee.FeatureCollection(par.map(reduce_par))
+        geemap.ee_export_vector(
+            par_records, 
+            filename=os.path.join(site_out_dir, f'{site}_par.csv'), 
+            selectors=['date', 'PAR']
+        )
 
+##########################################################
+# Download data for all sites
+##########################################################
 
-if __name__ == '__main__':
-    try:
-        ee.Initialize(project=args.project)
-    except Exception:
-        # need to authenticate with your credential the first time
-        ee.Authenticate()
-        ee.Initialize(project=args.project)
+os.makedirs(args.out_dir, exist_ok=True)
+site_dirs = discover_sites(args.fluxnet_dir, args.sites)
 
-    os.makedirs(args.out_dir, exist_ok=True)
-    site_dirs = discover_sites(args.fluxnet_dir, args.sites)
-
-    for site, site_dir in site_dirs.items():
-        process_site(site, site_dir, args)
+for site, site_dir in site_dirs.items():
+    process_site(site, site_dir, args)

@@ -22,16 +22,16 @@ parser = argparse.ArgumentParser(
 
 # Directory containing one subfolder per site of AmeriFlux FLUXNET exports
 # (AMF_<SITE>_FLUXNET_*).
-parser.add_argument('--fluxnet_dir', '-f', action='store', default='Data/FluxNet')
+parser.add_argument('--fluxnet_dir', '-f', action='store', default='../../Data/AmeriFlux')
 
 # Directory containing one subfolder per site of AmeriFlux BASE-BADM exports
 # (AMF_<SITE>_BASE-BADM_*), used only for the V_SIGMA (lateral wind std. dev.)
 # variable, which FLUXNET does not provide.
-parser.add_argument('--base_dir', '-a', action='store', default='Data/AmeriFlux')
+parser.add_argument('--base_dir', '-a', action='store', default='../../Data/AmeriFlux')
 
 # Directory to write one footprint file per site into.
 parser.add_argument('--out_dir', '-o', action='store',
-                     default='Data/FluxNet/footprints')
+                     default='../../Data/AmeriFlux/footprints')
 
 # Site IDs to process (e.g. US-Ha1 CA-TPD). Default: every site found in fluxnet_dir.
 parser.add_argument('--sites', '-s', action='store', nargs='+', default=None)
