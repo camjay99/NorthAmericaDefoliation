@@ -110,20 +110,42 @@ def discover_sites(fluxnet_dir, base_dir, sites=None):
 
     Returns:
     dict: Mapping of site ID to a dict with keys 'fluxnet_dir' and 'base_dir'.
+        Sites missing any required file (BIF, BIFVARINFO, FLUXNET FLUXMET or
+        BASE-BADM/BASE) are skipped, with a warning.
     """
     fluxnet_site_dirs = glob.glob(os.path.join(fluxnet_dir, 'AMF_*_FLUXNET_*'))
     site_info = {}
+    incomplete = []
     for site_dir in fluxnet_site_dirs:
         name = os.path.basename(site_dir)
         site = name.split('_FLUXNET_')[0][len('AMF_'):]
         if sites is not None and site not in sites:
             continue
-        base_site_dir = find_file(base_dir, f'AMF_{site}_BASE-BADM_*')
-        site_info[site] = {'fluxnet_dir': site_dir, 'base_dir': base_site_dir}
+
+        bif = glob.glob(os.path.join(site_dir, f'AMF_{site}_FLUXNET_BIF_*.csv'))
+        bifvarinfo = glob.glob(os.path.join(site_dir, f'AMF_{site}_FLUXNET_BIFVARINFO_H?_*.csv'))
+        fluxmet = glob.glob(os.path.join(site_dir, f'AMF_{site}_FLUXNET_FLUXMET_H?_*.csv'))
+        base_site_dirs = glob.glob(os.path.join(base_dir, f'AMF_{site}_BASE-BADM_*'))
+        if (len(bif) != 1 or len(bifvarinfo) != 1 or len(fluxmet) != 1
+                or len(base_site_dirs) != 1):
+            incomplete.append(site)
+            continue
+
+        base = glob.glob(os.path.join(base_site_dirs[0], f'AMF_{site}_BASE_H?_*.csv'))
+        if len(base) != 1:
+            incomplete.append(site)
+            continue
+
+        site_info[site] = {'fluxnet_dir': site_dir, 'base_dir': base_site_dirs[0]}
+
+    if incomplete:
+        warnings.warn(
+            f"Skipping site(s) missing required BIF/BIFVARINFO/FLUXNET/"
+            f"BASE-BADM files: {sorted(incomplete)}.")
 
     if sites is not None:
         missing = set(sites) - set(site_info)
-        assert not missing, f"Could not find FLUXNET data for site(s): {missing}"
+        assert not missing, f"Could not find complete FLUXNET/BASE data for site(s): {missing}"
     return site_info
 
 
