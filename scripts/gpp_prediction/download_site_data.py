@@ -46,7 +46,7 @@ parser.add_argument('--min_active_years', action='store', type=int, default=1)
 # variables footprints_from_fluxnet.py needs that are not guaranteed to be
 # measured at every AmeriFlux site. Pass an empty list to disable this filter.
 parser.add_argument('--required_turbulence_vars', action='store', nargs='+',
-                     default=['WD', 'V_SIGMA'])
+                     default=['WD', 'V_SIGMA', 'HEIGHTC'])
 
 # Site IDs to download. Default: every site found by the search above
 # (bypasses the IGBP/bounding-box/active-year filters).
