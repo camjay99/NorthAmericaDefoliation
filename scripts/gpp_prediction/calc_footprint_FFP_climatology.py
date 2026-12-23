@@ -400,14 +400,14 @@ def FFP_climatology(zm=None, z0=None, umean=None, h=None, ol=None, sigmav=None, 
             if dminy>=ymin and dmaxy<=ymax:
                 jrange = np.where((y_2d[:,0] >= dminy) & (y_2d[:,0] <= dmaxy))[0]
                 jrange = np.concatenate(([jrange[0]-1], jrange, [jrange[-1]+1]))
-                jrange = jrange[np.where((jrange>=0) & (jrange<=y_2d.shape[0]))[0]]
+                jrange = jrange[np.where((jrange>=0) & (jrange<y_2d.shape[0]))[0]]
             else:
                 jrange = np.linspace(0, 1, y_2d.shape[0]-1)
                         
             if dminx>=xmin and dmaxx<=xmax:
                 irange = np.where((x_2d[0,:] >= dminx) & (x_2d[0,:] <= dmaxx))[0]
                 irange = np.concatenate(([irange[0]-1], irange, [irange[-1]+1]))
-                irange = irange[np.where((irange>=0) & (irange<=x_2d.shape[1]))[0]]
+                irange = irange[np.where((irange>=0) & (irange<x_2d.shape[1]))[0]]
             else:
                 irange = np.linspace(0, 1, x_2d.shape[1]-1)
 

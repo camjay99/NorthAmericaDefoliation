@@ -628,6 +628,12 @@ def process_site(site, site_info, args):
             row.update({'site': site, 'date': pd.Timestamp(date)})
             records.append(row)
 
+    assert records, (
+        f"{site}: no days produced a successful footprint calculation (found "
+        f"{len(valid_days)} day(s) with >= {args.min_halfhours} half-hours of "
+        f"required variables, but every footprint calculation on those days "
+        f"failed; see warnings above).")
+
     gdf = gpd.GeoDataFrame(records, geometry='geometry', crs='EPSG:4326')
     return gdf[['site', 'date', 'rs', 'n_halfhours', 'area_m2', 'geometry']]
 
@@ -637,7 +643,11 @@ if __name__ == '__main__':
     site_info = discover_sites(args.fluxnet_dir, args.base_dir, args.sites)
 
     for site, info in site_info.items():
-        gdf = process_site(site, info, args)
+        try:
+            gdf = process_site(site, info, args)
+        except AssertionError as e:
+            warnings.warn(f"{site}: skipping site ({e}).")
+            continue
         out_path = os.path.join(args.out_dir, f'{site}_daily_footprints.gpkg')
         gdf.to_file(out_path, driver='GPKG')
         print(f"Wrote {len(gdf)} footprint polygons for {site} to {out_path}")
