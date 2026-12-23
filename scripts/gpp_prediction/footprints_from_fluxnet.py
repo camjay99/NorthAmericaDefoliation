@@ -67,6 +67,11 @@ parser.add_argument('--night_blh', action='store', type=float, default=200.)
 # footprint climatology. Days with fewer valid half-hours are skipped.
 parser.add_argument('--min_halfhours', action='store', type=int, default=10)
 
+# Minimum number of valid near-neutral half-hours required, within a given
+# year, to trust that year's aerodynamic canopy height estimate (used only
+# as a fallback for sites missing a measured HEIGHTC in their BIF).
+parser.add_argument('--min_canopy_halfhours', action='store', type=int, default=200)
+
 args = parser.parse_args()
 
 RD = 287.05   # J/(kg K), specific gas constant for dry air
@@ -214,33 +219,117 @@ def parse_instrument_height(bifvarinfo_path, varname='USTAR'):
 
 
 def load_site_metadata(site_dir, site):
-    """Load the static site metadata (location, canopy height, measurement
-    height) needed to run FFP_climatology.
+    """Load the static site metadata (location, measurement height) needed to
+    run FFP_climatology. Canopy height (and the resulting zm) is resolved
+    separately, by resolve_canopy_heights, since it may vary by year.
 
     Parameters:
     site_dir (str): Path to the site's FLUXNET export directory.
     site (str): Site ID.
 
     Returns:
-    dict: Keys 'lat', 'lon', 'canopy_height', 'tower_height', 'zm'.
+    dict: Keys 'lat', 'lon', 'tower_height'.
     """
     bif_path = find_file(site_dir, f'AMF_{site}_FLUXNET_BIF_*.csv')
     bifvarinfo_path = find_file(site_dir, f'AMF_{site}_FLUXNET_BIFVARINFO_H?_*.csv')
 
     lat, lon = parse_site_location(bif_path)
-    canopy_height = parse_canopy_height(bif_path)
     tower_height = parse_instrument_height(bifvarinfo_path, varname='USTAR')
 
-    # Displacement height, estimated as 2/3 of canopy height (a standard
-    # approximation used when it has not been measured directly).
-    displacement_height = 0.67 * canopy_height
-    zm = tower_height - displacement_height
-    assert zm > 0, (
-        f"Site {site}: measurement height ({tower_height} m) is below the "
-        f"estimated displacement height ({displacement_height:.1f} m).")
+    return {'lat': lat, 'lon': lon, 'tower_height': tower_height}
 
-    return {'lat': lat, 'lon': lon, 'canopy_height': canopy_height,
-            'tower_height': tower_height, 'zm': zm}
+
+def estimate_aerodynamic_canopy_height(fluxmet, tower_height, min_halfhours,
+                                        alpha1=0.1, alpha2=0.6):
+    """Estimate aerodynamic canopy height per year from half-hourly wind and
+    turbulence data, following Pennypacker and Baldocchi (2015, Boundary-
+    Layer Meteorology 158(2), 165-182). Used as a fallback for sites with no
+    measured canopy height in their BIF metadata.
+
+    The method rearranges the near-neutral Monin-Obukhov logarithmic wind
+    profile, with roughness length z0 = alpha1*ha and displacement height
+    d = alpha2*ha, to solve directly for the aerodynamic canopy height ha:
+
+        ha = lambda_rs * z / (lambda_rs*alpha2 + alpha1*exp(k*Uz/u*))
+
+    lambda_rs (1.25 vs. 1.00) depends on whether the tower is close to the
+    canopy top (z <= 1.5*ha), which is resolved with a two-pass estimate: a
+    first pass assuming lambda_rs=1.0 picks lambda_rs for the final pass.
+
+    Parameters:
+    fluxmet (pd.DataFrame): Half-hourly data with columns TA_F, PA_F, H,
+        USTAR, WS_F (as loaded by load_fluxmet).
+    tower_height (float): Measurement height above ground, in meters.
+    min_halfhours (int): Minimum valid near-neutral half-hours required
+        within a year to trust that year's estimate.
+    alpha1 (float): z0/ha ratio (classical model default 0.1).
+    alpha2 (float): d/ha ratio (classical model default 0.6).
+
+    Returns:
+    dict: Mapping of year to estimated aerodynamic canopy height, in meters,
+        for years with at least min_halfhours valid half-hours.
+    """
+    ol = compute_obukhov_length(fluxmet)
+    valid = (
+        fluxmet['USTAR'].notna() & (fluxmet['USTAR'] > 0.1)
+        & fluxmet['WS_F'].notna() & (fluxmet['WS_F'] > 0)
+        & ol.notna() & (ol != 0)
+        & ((tower_height / ol).abs() < 0.1)
+    )
+    uz = fluxmet.loc[valid, 'WS_F']
+    ustar = fluxmet.loc[valid, 'USTAR']
+    exponent = np.exp(K * uz / ustar)
+
+    def solve(lambda_rs):
+        return lambda_rs * tower_height / (lambda_rs * alpha2 + alpha1 * exponent)
+
+    heights = {}
+    for year, exponent_year in exponent.groupby(exponent.index.year):
+        if len(exponent_year) < min_halfhours:
+            warnings.warn(
+                f"Only {len(exponent_year)} valid near-neutral half-hours in "
+                f"{year} (need {min_halfhours}); skipping aerodynamic canopy "
+                f"height estimate for that year.")
+            continue
+        first_pass = solve(1.0)[exponent_year.index]
+        lambda_rs = 1.25 if tower_height <= 1.5 * first_pass.median() else 1.00
+        heights[year] = solve(lambda_rs)[exponent_year.index].median()
+
+    return heights
+
+
+def resolve_canopy_heights(site_dir, site, fluxmet, tower_height, min_halfhours):
+    """Resolve a site's canopy height for each year of its record, preferring
+    the measured HEIGHTC value from BIF metadata and falling back to the
+    aerodynamic estimate of Pennypacker and Baldocchi (2015) when it is
+    missing.
+
+    Parameters:
+    site_dir (str): Path to the site's FLUXNET export directory.
+    site (str): Site ID.
+    fluxmet (pd.DataFrame): Half-hourly data, as loaded by load_fluxmet.
+    tower_height (float): Measurement height above ground, in meters.
+    min_halfhours (int): Minimum valid near-neutral half-hours required
+        within a year to trust an aerodynamic estimate for that year.
+
+    Returns:
+    dict: Mapping of year to canopy height, in meters.
+    """
+    bif_path = find_file(site_dir, f'AMF_{site}_FLUXNET_BIF_*.csv')
+    try:
+        canopy_height = parse_canopy_height(bif_path)
+        return {year: canopy_height for year in fluxmet.index.year.unique()}
+    except AssertionError:
+        warnings.warn(
+            f"{site}: no HEIGHTC entry in BIF metadata; falling back to "
+            f"aerodynamic canopy height estimates (Pennypacker & Baldocchi, "
+            f"2015).")
+        heights = estimate_aerodynamic_canopy_height(
+            fluxmet, tower_height, min_halfhours)
+        assert heights, (
+            f"{site}: could not estimate aerodynamic canopy height for any "
+            f"year (insufficient near-neutral half-hours).")
+        return heights
 
 
 ##############################################################
@@ -297,6 +386,19 @@ def load_base_sigmav(base_dir, site):
 # Footprint inputs
 ##############################################################
 
+def compute_air_density(df):
+    """Compute dry-air density from temperature and pressure.
+
+    Parameters:
+    df (pd.DataFrame): Must contain columns TA_F (deg C) and PA_F (kPa).
+
+    Returns:
+    pd.Series: Air density, in kg/m3.
+    """
+    t_k = df['TA_F'] + 273.15
+    return (df['PA_F'] * 1000.) / (RD * t_k)
+
+
 def compute_obukhov_length(df):
     """Compute the Obukhov length from friction velocity, sensible heat flux,
     air temperature and pressure, using Monin-Obukhov similarity theory.
@@ -310,10 +412,45 @@ def compute_obukhov_length(df):
     pd.Series: Obukhov length, in meters.
     """
     t_k = df['TA_F'] + 273.15
-    rho = (df['PA_F'] * 1000.) / (RD * t_k)
+    rho = compute_air_density(df)
     with np.errstate(divide='ignore', invalid='ignore'):
         ol = -(df['USTAR'] ** 3 * rho * CP * t_k) / (K * G * df['H'])
     return ol
+
+
+def estimate_sigmav(df, h):
+    """Estimate the lateral wind standard deviation (sigma_v) from similarity
+    theory, following the AERMOD formulation (Cimorelli et al., 2005). Used
+    as a fallback for sites whose BASE data has no V_SIGMA variable at all.
+
+    Combines a mechanical (shear-driven) term that scales with friction
+    velocity under Monin-Obukhov surface-layer similarity, and a convective
+    term that scales with the Deardorff (1970) convective velocity scale w*,
+    derived from free-convection similarity using the kinematic sensible heat
+    flux and boundary-layer height:
+
+        sigma_v^2 = 3.6*u*^2 + 0.35*w*^2
+        w* = (g/T * (H/(rho*Cp)) * zi)^(1/3)   [H > 0, i.e. unstable; else 0]
+
+    The result is clipped to AERMOD's own default minimum of 0.2 m/s.
+
+    Parameters:
+    df (pd.DataFrame): Half-hourly data with columns TA_F (deg C), PA_F (kPa),
+        USTAR (m/s), H (sensible heat flux, W/m2).
+    h (array-like): Assumed boundary-layer height for each half-hour (e.g.
+        day_blh for unstable/daytime, night_blh for stable/nighttime), in
+        meters, indexed like df.
+
+    Returns:
+    pd.Series: Estimated lateral wind standard deviation, in m/s.
+    """
+    t_k = df['TA_F'] + 273.15
+    rho = compute_air_density(df)
+    kinematic_h = df['H'] / (rho * CP)
+    w_star_cubed = (G / t_k) * kinematic_h * h
+    w_star = np.where(w_star_cubed > 0, np.cbrt(w_star_cubed), 0.0)
+    sigma_v = np.sqrt(3.6 * df['USTAR'] ** 2 + 0.35 * w_star ** 2)
+    return pd.Series(sigma_v, index=df.index).clip(lower=0.2)
 
 
 def build_footprint_inputs(df, zm, day_blh, night_blh):
@@ -322,17 +459,24 @@ def build_footprint_inputs(df, zm, day_blh, night_blh):
 
     Parameters:
     df (pd.DataFrame): Half-hourly data, with FLUXNET columns joined to
-        V_SIGMA from BASE.
-    zm (float): Measurement height above the displacement height, in meters.
+        V_SIGMA from BASE when available. If V_SIGMA is absent entirely
+        (site's BASE data has no such variable), it is estimated via
+        similarity theory (see estimate_sigmav).
+    zm (pd.Series): Measurement height above the displacement height, in
+        meters, indexed like df (may vary by year when canopy height is
+        resolved per year).
     day_blh (float): Boundary-layer height assumed for daytime half-hours.
     night_blh (float): Boundary-layer height assumed for nighttime half-hours.
 
     Returns:
     pd.DataFrame: Indexed by timestamp, with columns ustar, sigmav, umean,
-        wind_dir, ol, h - one row per valid half-hour.
+        wind_dir, ol, h, zm - one row per valid half-hour.
     """
     ol = compute_obukhov_length(df)
     h = np.where(df['NIGHT'] == 1, night_blh, day_blh)
+
+    if 'V_SIGMA' not in df.columns:
+        df = df.assign(V_SIGMA=estimate_sigmav(df, h))
 
     required = df[['TA_F', 'PA_F', 'H', 'USTAR', 'WD', 'WS_F']].notna().all(axis=1)
     valid = (
@@ -348,7 +492,7 @@ def build_footprint_inputs(df, zm, day_blh, night_blh):
 
     inputs = pd.DataFrame({
         'ustar': df['USTAR'], 'sigmav': df['V_SIGMA'], 'umean': df['WS_F'],
-        'wind_dir': df['WD'], 'ol': ol, 'h': h,
+        'wind_dir': df['WD'], 'ol': ol, 'h': h, 'zm': zm,
     }, index=df.index)
     return inputs[valid]
 
@@ -428,9 +572,36 @@ def process_site(site, site_info, args):
     """
     meta = load_site_metadata(site_info['fluxnet_dir'], site)
     fluxmet = load_fluxmet(site_info['fluxnet_dir'], site)
-    sigmav = load_base_sigmav(site_info['base_dir'], site)
+    try:
+        sigmav = load_base_sigmav(site_info['base_dir'], site)
+    except AssertionError:
+        warnings.warn(
+            f"{site}: no V_SIGMA variable in BASE data; falling back to a "
+            f"similarity-theory estimate of lateral wind standard deviation "
+            f"(AERMOD formulation, Cimorelli et al., 2005).")
+        sigmav = None
 
-    df = fluxmet.join(sigmav, how='left')
+    canopy_heights = resolve_canopy_heights(
+        site_info['fluxnet_dir'], site, fluxmet, meta['tower_height'],
+        args.min_canopy_halfhours)
+
+    # Displacement height, estimated as 2/3 of canopy height (a standard
+    # approximation used when it has not been measured directly), applied
+    # per year since canopy height (and thus zm) may vary by year when it is
+    # estimated aerodynamically.
+    zm_by_year = {}
+    for year, canopy_height in canopy_heights.items():
+        zm = meta['tower_height'] - 0.67 * canopy_height
+        if zm <= 0:
+            warnings.warn(
+                f"{site} {year}: measurement height ({meta['tower_height']} m) "
+                f"is below the estimated displacement height; skipping year.")
+            continue
+        zm_by_year[year] = zm
+    assert zm_by_year, f"{site}: no year has a usable canopy height/zm."
+
+    df = fluxmet.join(sigmav, how='left') if sigmav is not None else fluxmet.copy()
+    df = df[df.index.year.isin(zm_by_year)]
     df = df[df.index.dayofyear.to_series(index=df.index).between(
         args.start_doy, args.end_doy)]
     if args.start_year is not None:
@@ -438,7 +609,8 @@ def process_site(site, site_info, args):
     if args.end_year is not None:
         df = df[df.index.year <= args.end_year]
 
-    inputs = build_footprint_inputs(df, meta['zm'], args.day_blh, args.night_blh)
+    zm_series = pd.Series(df.index.year, index=df.index).map(zm_by_year)
+    inputs = build_footprint_inputs(df, zm_series, args.day_blh, args.night_blh)
     daily_counts = inputs.groupby(inputs.index.date).size()
     valid_days = daily_counts[daily_counts >= args.min_halfhours].index
 
@@ -447,8 +619,8 @@ def process_site(site, site_info, args):
         day_inputs = inputs[inputs.index.date == date]
         try:
             day_rows = compute_daily_footprints(
-                day_inputs, meta['zm'], args.rs, args.domain, args.cellsize,
-                meta['lat'], meta['lon'])
+                day_inputs, day_inputs['zm'].iloc[0], args.rs, args.domain,
+                args.cellsize, meta['lat'], meta['lon'])
         except Exception as e:
             warnings.warn(f"{site} {date}: footprint calculation failed ({e}).")
             continue
